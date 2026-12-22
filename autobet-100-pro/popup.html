@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <title>AutoBet-100-Pro</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <h1>⚽ AutoBet-100-Pro</h1>
+    <span id="state" class="pill">Sẵn sàng</span>
+  </header>
+
+  <section class="actions">
+    <button id="btnScan" class="primary">🔍 Quét Ngay</button>
+    <button id="btnPick" class="success">🎯 Auto-Pick Kèo Chốt</button>
+    <button id="btnSendTg">📨 Gửi Telegram (thủ công)</button>
+  </section>
+
+  <section id="result" class="card">
+    <div class="muted">Chưa có kết quả. Mở trang Bet Builder của trận rồi bấm “Quét Ngay”.</div>
+  </section>
+
+  <details>
+    <summary>⚙️ Cài đặt Telegram &amp; tự quét</summary>
+    <label>Bot Token<input id="tgToken" type="password" placeholder="123456:ABC..." autocomplete="off"></label>
+    <label>Chat ID<input id="tgChatId" type="text" placeholder="-100123... hoặc 123456"></label>
+    <div class="row">
+      <label class="check"><input id="autoAlert" type="checkbox"> Tự bắn Telegram khi có kèo 100%</label>
+    </div>
+    <div class="row">
+      <label class="check"><input id="autoScan" type="checkbox"> Tự quét lại tab đã quét mỗi</label>
+      <input id="scanInterval" type="number" min="1" max="120" class="small"> phút
+    </div>
+    <div class="row">
+      <button id="btnSave" class="primary">💾 Lưu</button>
+      <button id="btnTestTg">🧪 Test Telegram</button>
+    </div>
+  </details>
+
+  <details>
+    <summary>🏟️ Xác định trận (tùy chọn)</summary>
+    <p class="muted">Để trống = tự đọc từ trang (heuristic). Nhập Sofascore Event ID là chính xác nhất.</p>
+    <label>Sofascore Event ID<input id="sofaEventId" type="text" placeholder="VD: 12345678"></label>
+    <label>Đội nhà<input id="homeName" type="text"></label>
+    <label>Đội khách<input id="awayName" type="text"></label>
+  </details>
+
+  <details>
+    <summary>🧩 Nâng cao (kiểm tra phiếu cũ)</summary>
+    <label>CSS nút oddsBtn- đã chọn<input id="selectedSelector" type="text" placeholder="VD: .bg-selected"></label>
+    <label>CSS mục trên phiếu cược<input id="slipItemSelector" type="text" placeholder="VD: [data-testid^=&quot;betslip-item&quot;]"></label>
+  </details>
+
+  <details open>
+    <summary>📜 Log <button id="btnClearLogs" class="tiny">Xóa</button></summary>
+    <div id="logs" class="logs"></div>
+  </details>
+
+  <script src="popup.js"></script>
+</body>
+</html>
