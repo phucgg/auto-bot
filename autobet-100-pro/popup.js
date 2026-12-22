@@ -130,6 +130,10 @@
     html += '<div class="ev" style="margin-top:6px">Loại: tần suất thấp ' + r.rejected.lowRate + ' · bẫy ' + r.rejected.trap +
       ' · thiếu dữ liệu ' + r.rejected.noData + ' · odds thấp ' + r.rejected.lowOdds +
       (r.unsupported.length ? ' · chưa hỗ trợ: ' + esc(r.unsupported.join(', ')) : '') + '</div>';
+    if (r.trapLog && r.trapLog.length) {
+      html += '<details class="sub-details"><summary>🚫 Chi tiết bẫy đã loại (' + r.trapLog.length + ')</summary><div class="ev">' +
+        r.trapLog.slice(0, 15).map(esc).join('<br>') + '</div></details>';
+    }
     if (r.notes && r.notes.length) {
       html += '<div class="ev" style="margin-top:4px">' + r.notes.map(function (n) { return 'ℹ️ ' + esc(n); }).join('<br>') + '</div>';
     }
@@ -160,12 +164,24 @@
     }, 3000);
   }
 
+  function showError(msg) {
+    const el = $('errorBanner');
+    if (!msg) {
+      el.textContent = '';
+      el.classList.add('hidden');
+      return;
+    }
+    el.textContent = '❌ ' + msg;
+    el.classList.remove('hidden');
+  }
+
   async function guard(fn) {
+    showError('');
     try {
       await fn();
     } catch (e) {
       flash('Lỗi', 'error');
-      alert(e && e.message ? e.message : String(e));
+      showError(e && e.message ? e.message : String(e));
     }
   }
 

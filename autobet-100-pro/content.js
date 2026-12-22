@@ -28,6 +28,9 @@
     '[aria-checked="true"]',
     '[data-selected="true"]',
     '[data-active="true"]',
+    '[data-state="active"]',
+    '[data-state="checked"]',
+    '[data-state="selected"]',
     '.selected',
     '.is-selected',
     '.active',
@@ -150,7 +153,12 @@
   }
 
   function currentMatchId() {
-    const btn = document.querySelector(BTN_SEL);
+    const root = getRoot();
+    const cardBtn = root.querySelector(CARD_SEL + ' ' + BTN_SEL);
+    if (cardBtn) {
+      return parseBtn(cardBtn).matchId || null;
+    }
+    const btn = root.querySelector(BTN_SEL);
     return btn ? parseBtn(btn).matchId || null : null;
   }
 
@@ -158,7 +166,8 @@
   function checkSlip(opts) {
     const options = opts || {};
     const reasons = [];
-    const btns = Array.prototype.slice.call(document.querySelectorAll(BTN_SEL));
+    const root = getRoot();
+    const btns = Array.prototype.slice.call(root.querySelectorAll(BTN_SEL));
     const selected = btns.filter(function (b) {
       const hint = SELECTED_HINTS.some(function (s) {
         return safeMatches(b, s);
@@ -195,35 +204,69 @@
     return null;
   }
 
-  function readMatchInfo() {
-    const info = {
-      home: null,
-      away: null,
-      kickoffText: null,
-      source: null
+  function getMatchInfo() {
+    const homeBadge = document.querySelector('[data-testid="sport-scoreboard-team-badge-home"]');
+    const awayBadge = document.querySelector('[data-testid="sport-scoreboard-team-badge-away"]');
+    const home = (homeBadge && homeBadge.nextElementSibling && homeBadge.nextElementSibling.innerText && homeBadge.nextElementSibling.innerText.trim()) ||
+      (homeBadge && homeBadge.parentElement && homeBadge.parentElement.innerText && homeBadge.parentElement.innerText.trim()) || '';
+    const away = (awayBadge && awayBadge.parentElement && awayBadge.parentElement.previousElementSibling && awayBadge.parentElement.previousElementSibling.innerText && awayBadge.parentElement.previousElementSibling.innerText.trim()) ||
+      (awayBadge && awayBadge.parentElement && awayBadge.parentElement.parentElement && awayBadge.parentElement.parentElement.innerText && awayBadge.parentElement.parentElement.innerText.trim()) || '';
+    const kickoffEl = document.querySelector('[data-testid="sport-scoreboard-kickoff-time"]');
+    const kickoff = (kickoffEl && kickoffEl.innerText && kickoffEl.innerText.trim()) || '';
+
+    return {
+      home: home,
+      away: away,
+      kickoff: kickoff,
+      matchName: home && away
+        ? home + ' vs ' + away + (kickoff ? ' (' + kickoff + ')' : '')
+        : (document.title || 'Không rõ tên trận')
     };
-    const teamEls = safeQueryAll('[data-testid*="team-name" i], [data-testid*="teamName" i], [data-testid*="participant" i]')
-      .map(function (el) {
-        return el.innerText.trim();
-      })
-      .filter(function (t) {
-        return t && t.length < 60;
-      });
-    if (teamEls.length >= 2) {
-      info.home = teamEls[0];
-      info.away = teamEls[1];
-      info.source = 'DOM [data-testid*=team] (heuristic)';
-    } else {
-      const fromTitle = splitTeams(document.title);
-      if (fromTitle) {
-        info.home = fromTitle.home;
-        info.away = fromTitle.away;
-        info.source = 'document.title (heuristic)';
+  }
+
+  function readMatchInfo() {
+    const sb = getMatchInfo();
+    const info = {
+      home: sb.home || null,
+      away: sb.away || null,
+      kickoff: sb.kickoff || null,
+      kickoffText: sb.kickoff || null,
+      matchName: sb.matchName,
+      source: (sb.home && sb.away) ? 'Scoreboard [data-testid="sport-scoreboard-*"]' : null
+    };
+    if (!info.home || !info.away) {
+      const teamEls = safeQueryAll('[data-testid*="team-name" i], [data-testid*="teamName" i], [data-testid*="participant" i]')
+        .map(function (el) {
+          return el.innerText.trim();
+        })
+        .filter(function (t) {
+          return t && t.length < 60;
+        });
+      if (teamEls.length >= 2) {
+        info.home = info.home || teamEls[0];
+        info.away = info.away || teamEls[1];
+        info.source = 'DOM [data-testid*=team] (heuristic)';
+      } else {
+        const title = document.title || '';
+        const isBrandTitle = /betting|partner|sportsbook|casino|8xbet/i.test(title);
+        const fromTitle = !isBrandTitle ? splitTeams(title) : null;
+        if (fromTitle) {
+          info.home = info.home || fromTitle.home;
+          info.away = info.away || fromTitle.away;
+          info.source = 'document.title (heuristic)';
+        }
       }
     }
-    const timeEl = safeQueryAll('[data-testid*="kickoff" i], [data-testid*="start-time" i], [data-testid*="startTime" i], time')[0];
-    if (timeEl) {
-      info.kickoffText = timeEl.innerText.trim().slice(0, 40) || null;
+    if (!info.kickoffText) {
+      const timeEl = safeQueryAll('[data-testid*="kickoff" i], [data-testid*="start-time" i], [data-testid*="startTime" i], time')[0];
+      if (timeEl) {
+        const t = timeEl.innerText.trim().slice(0, 40) || null;
+        info.kickoff = t;
+        info.kickoffText = t;
+      }
+    }
+    if (info.home && info.away) {
+      info.matchName = info.home + ' vs ' + info.away + (info.kickoffText ? ' (' + info.kickoffText + ')' : '');
     }
     return info;
   }
@@ -263,7 +306,7 @@
         return;
       }
       const odds = parseOdds(btn.innerText);
-      if (!Number.isFinite(odds)) {
+      if (!Number.isFinite(odds) || odds <= 1.0) {
         return;
       }
       seen.add(p.id);
@@ -380,7 +423,9 @@
       const tag = p.label || (p.mkt + '|' + p.side + '|' + p.line);
       status('🎯 Auto-Pick ' + (i + 1) + '/' + picks.length + ': ' + tag, 'info');
 
-      const card = document.querySelector('[data-testid="' + CSS.escape(p.card) + '"]');
+      const root = getRoot();
+      const cardSel = '[data-testid="' + CSS.escape(p.card) + '"]';
+      const card = root.querySelector(cardSel) || document.querySelector(cardSel);
       if (!card) {
         results.push({ ok: false, label: tag, reason: 'Không tìm thấy card ' + p.card });
         continue;
@@ -423,6 +468,8 @@
         results.push({ ok: false, label: tag, reason: 'Nút kèo đang bị khóa' });
         continue;
       }
+      btn.scrollIntoView({ behavior: 'instant', block: 'center' });
+      await sleep(100);
       btn.click();
       console.log('[AutoBet-100-Pro] ✅ Đã pick:', tag, '| odds hiển thị:', parseOdds(btn.innerText));
       results.push({ ok: true, label: tag, odds: parseOdds(btn.innerText) });

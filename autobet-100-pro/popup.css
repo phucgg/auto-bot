@@ -200,3 +200,34 @@ input.small {
 .logs div {
   padding: 1px 0;
 }
+
+.banner {
+  padding: 6px 9px;
+  margin-bottom: 8px;
+  border: 1px solid #5c2323;
+  border-radius: 6px;
+  background: #2a1416;
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.hidden {
+  display: none;
+}
+
+.sub-details {
+  margin: 6px 0 0;
+  border-color: #252a35;
+  background: #10131a;
+}
+
+.sub-details summary {
+  padding: 4px 8px;
+  font-size: 11px;
+  color: #f1c40f;
+}
+
+.sub-details > div {
+  margin: 0 8px 6px;
+}

@@ -122,7 +122,35 @@
     }, 0);
   }
 
-  async function searchTeam(name) {
+  const NON_STANDARD_RE = /\b(zc|esports?|cyber|virtual|gt|h2h|gg|u1[789]|u2[0123]|ii|b|women|w|fem|femenino|ladies|reserves?)\b/i;
+
+  function isNonStandardTeam(team, query) {
+    if (!team) {
+      return false;
+    }
+    if (team.sport && team.sport.slug && team.sport.slug !== 'football') {
+      return true;
+    }
+    const qHas = NON_STANDARD_RE.test(String(query || ''));
+    if (qHas) {
+      return false;
+    }
+    if (team.gender === 'F') {
+      return true;
+    }
+    return teamNames(team).some(function (n) {
+      return NON_STANDARD_RE.test(String(n));
+    });
+  }
+
+  function scoreTeamCandidate(query, team) {
+    const sim = bestSim(query, team);
+    const pop = Math.log10(1 + Math.max(0, Number(team && team.userCount) || 0)) * 0.08;
+    const penalty = isNonStandardTeam(team, query) ? 0.55 : 0;
+    return sim + pop - penalty;
+  }
+
+  async function searchTeamCandidates(name, limit) {
     const q = encodeURIComponent(name);
     const paths = ['/search/teams?q=' + q + '&page=0', '/search/all?q=' + q + '&page=0'];
     const found = new Map();
@@ -153,16 +181,20 @@
       throw new DataError(SOURCE + ': không tìm thấy đội "' + name + '"');
     }
     list.sort(function (a, b) {
-      const d = bestSim(name, b) - bestSim(name, a);
-      if (Math.abs(d) > 1e-9) {
-        return d;
-      }
-      return (b.userCount || 0) - (a.userCount || 0);
+      return scoreTeamCandidate(name, b) - scoreTeamCandidate(name, a);
     });
-    if (bestSim(name, list[0]) < 0.34) {
+    const matched = list.filter(function (e) {
+      return bestSim(name, e) >= 0.34;
+    });
+    if (!matched.length) {
       throw new DataError(SOURCE + ': không khớp được tên đội "' + name + '" (gần nhất: ' + list[0].name + ')');
     }
-    return list[0];
+    return matched.slice(0, limit || 5);
+  }
+
+  async function searchTeam(name) {
+    const cands = await searchTeamCandidates(name, 1);
+    return cands[0];
   }
 
   /* ---------------- Chuẩn hóa trận đấu ---------------- */
@@ -349,21 +381,25 @@
     if (!query.homeName || !query.awayName) {
       throw new DataError('Thiếu tên đội nhà/khách để tra ' + SOURCE + ' (nhập tay trong popup hoặc nhập Sofascore Event ID)');
     }
-    const home = await searchTeam(query.homeName);
-    log('🔎 ' + query.homeName + ' → ' + home.name + ' (id ' + home.id + ')');
+    const homeCands = await searchTeamCandidates(query.homeName, 3);
+    for (let i = 0; i < homeCands.length; i++) {
+      const candHome = homeCands[i];
+      const next = await getJson('/team/' + candHome.id + '/events/next/0', { optional: true });
+      const candidates = ((next && next.events) || []).map(function (e) {
+        const opp = e.homeTeam.id === candHome.id ? e.awayTeam : e.homeTeam;
+        return { e: e, opp: opp, sim: bestSim(query.awayName, opp) };
+      }).filter(function (c) { return c.sim >= 0.34; })
+        .sort(function (a, b) { return b.sim - a.sim || a.e.startTimestamp - b.e.startTimestamp; });
 
-    const next = await getJson('/team/' + home.id + '/events/next/0', { optional: true });
-    const candidates = ((next && next.events) || []).map(function (e) {
-      const opp = e.homeTeam.id === home.id ? e.awayTeam : e.homeTeam;
-      return { e: e, opp: opp, sim: bestSim(query.awayName, opp) };
-    }).filter(function (c) { return c.sim >= 0.34; })
-      .sort(function (a, b) { return b.sim - a.sim || a.e.startTimestamp - b.e.startTimestamp; });
-
-    if (candidates.length) {
-      const c = candidates[0];
-      log('📅 Trận sắp tới trên ' + SOURCE + ': ' + c.e.homeTeam.name + ' vs ' + c.e.awayTeam.name + ' (event ' + c.e.id + ')');
-      return { event: c.e, home: home, away: c.opp, homeIsEventHome: c.e.homeTeam.id === home.id };
+      if (candidates.length) {
+        const c = candidates[0];
+        log('🔎 ' + query.homeName + ' → ' + candHome.name + ' (id ' + candHome.id + ')');
+        log('📅 Trận sắp tới trên ' + SOURCE + ': ' + c.e.homeTeam.name + ' vs ' + c.e.awayTeam.name + ' (event ' + c.e.id + ')');
+        return { event: c.e, home: candHome, away: c.opp, homeIsEventHome: c.e.homeTeam.id === candHome.id };
+      }
     }
+    const home = homeCands[0];
+    log('🔎 ' + query.homeName + ' → ' + home.name + ' (id ' + home.id + ')');
     const away = await searchTeam(query.awayName);
     log('🔎 ' + query.awayName + ' → ' + away.name + ' (id ' + away.id + ') — không thấy trận sắp tới trên ' + SOURCE);
     return { event: null, home: home, away: away, homeIsEventHome: true };
@@ -429,6 +465,30 @@
     }).slice(0, VENUE_MAX) : [];
 
     const h2hMap = new Map();
+    if (ev) {
+      const h2hPaths = [];
+      if (ev.customId) {
+        h2hPaths.push('/event/' + encodeURIComponent(ev.customId) + '/h2h/events');
+      }
+      h2hPaths.push('/event/' + encodeURIComponent(ev.id) + '/h2h/events');
+      for (let i = 0; i < h2hPaths.length; i++) {
+        const h2hJson = await getJson(h2hPaths[i], { optional: true });
+        if (h2hJson && Array.isArray(h2hJson.events) && h2hJson.events.length) {
+          h2hJson.events.forEach(function (e) {
+            if (isUsableFinished(e)) {
+              const m = normalizeEvent(e);
+              const pair = (m.homeId === H.id && m.awayId === A.id) || (m.homeId === A.id && m.awayId === H.id);
+              if (pair) {
+                h2hMap.set(m.eventId, m);
+              }
+            }
+          });
+          if (h2hMap.size >= H2H_MAX) {
+            break;
+          }
+        }
+      }
+    }
     homeAll.concat(awayAll).forEach(function (m) {
       const pair = (m.homeId === H.id && m.awayId === A.id) || (m.homeId === A.id && m.awayId === H.id);
       if (pair) {
@@ -510,6 +570,8 @@
     fetchMatchData: fetchMatchData,
     DataError: DataError,
     _normName: normName,
-    _similarity: similarity
+    _similarity: similarity,
+    _scoreTeamCandidate: scoreTeamCandidate,
+    _isNonStandardTeam: isNonStandardTeam
   };
 })(typeof globalThis !== 'undefined' ? globalThis : self);

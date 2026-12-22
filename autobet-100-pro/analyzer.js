@@ -42,11 +42,15 @@
     if (val == null || L == null) {
       return null;
     }
+    // Mốc Tài/Xỉu hợp lệ luôn >= 0.5 (loại bỏ mốc 0 / lỗi DOM).
+    if (L < 0.5) {
+      return undefined;
+    }
     if (side === 'ov') {
-      return val - L >= 0.5;
+      return val - L >= 0.5 - 1e-9;
     }
     if (side === 'ud') {
-      return L - val >= 0.5;
+      return L - val >= 0.5 - 1e-9;
     }
     return undefined;
   }
@@ -55,7 +59,7 @@
     if (self == null || opp == null || L == null) {
       return null;
     }
-    return self - opp + L >= 0.5;
+    return self - opp + L >= 0.5 - 1e-9;
   }
 
   function yn(cond, side) {
@@ -171,6 +175,176 @@
 
   function isGoalLeg(mkt) {
     return mkt.indexOf('#cr') === -1;
+  }
+
+  /* ---------------- Kiểm tra mâu thuẫn & bao hàm phạm vi ---------------- */
+  let GOAL_GRID = null;
+  function getGoalGrid() {
+    if (GOAL_GRID) {
+      return GOAL_GRID;
+    }
+    const grid = [];
+    for (let h1 = 0; h1 <= 5; h1++) {
+      for (let a1 = 0; a1 <= 5; a1++) {
+        for (let h2 = 0; h2 <= 5; h2++) {
+          for (let a2 = 0; a2 <= 5; a2++) {
+            grid.push({
+              hFT: h1 + h2, aFT: a1 + a2,
+              hH1: h1, aH1: a1,
+              hH2: h2, aH2: a2,
+              hCr: null, aCr: null, hCr1: null, aCr1: null
+            });
+          }
+        }
+      }
+    }
+    GOAL_GRID = grid;
+    return grid;
+  }
+
+  let CORNER_GRID = null;
+  function getCornerGrid() {
+    if (CORNER_GRID) {
+      return CORNER_GRID;
+    }
+    const grid = [];
+    for (let h1 = 0; h1 <= 8; h1 += 2) {
+      for (let a1 = 0; a1 <= 8; a1 += 2) {
+        for (let h2 = 0; h2 <= 10; h2 += 2) {
+          for (let a2 = 0; a2 <= 10; a2 += 2) {
+            grid.push({
+              hFT: null, aFT: null, hH1: null, aH1: null, hH2: null, aH2: null,
+              hCr: h1 + h2, aCr: a1 + a2, hCr1: h1, aCr1: a1
+            });
+          }
+        }
+      }
+    }
+    CORNER_GRID = grid;
+    return grid;
+  }
+
+  function buildLegMask(leg) {
+    const grid = isGoalLeg(leg.mkt) ? getGoalGrid() : getCornerGrid();
+    const mask = new Uint8Array(grid.length);
+    for (let i = 0; i < grid.length; i++) {
+      mask[i] = legPass(leg, grid[i]) ? 1 : 0;
+    }
+    return mask;
+  }
+
+  // Hai chân cùng miền (bàn thắng hoặc phạt góc) bị cấm ghép nếu:
+  // 1) Mâu thuẫn nhau (không có tỷ số nào thỏa cả hai)
+  // 2) Bao hàm nhau (một chân suy ra chân kia -> trùng lặp phạm vi)
+  function pairConflicts(a, b) {
+    if (isGoalLeg(a.mkt) !== isGoalLeg(b.mkt)) {
+      return false;
+    }
+    const ma = a._mask;
+    const mb = b._mask;
+    if (!ma || !mb || ma.length !== mb.length) {
+      return false;
+    }
+    let bothCount = 0;
+    let aOnly = 0;
+    let bOnly = 0;
+    for (let i = 0; i < ma.length; i++) {
+      const va = ma[i];
+      const vb = mb[i];
+      if (va && vb) {
+        bothCount++;
+      } else if (va) {
+        aOnly++;
+      } else if (vb) {
+        bOnly++;
+      }
+    }
+    if (bothCount === 0) {
+      return true; // mâu thuẫn hoàn toàn
+    }
+    if (aOnly === 0 || bOnly === 0) {
+      return true; // một chân bao hàm chân kia (trùng phạm vi)
+    }
+    return false;
+  }
+
+  // Kiểm tra tổ hợp nhiều chân có ít nhất 1 kịch bản tỷ số thỏa đồng thời tất cả không.
+  function comboSatisfiable(legs) {
+    const goalLegs = legs.filter(function (l) { return isGoalLeg(l.mkt) && l._mask; });
+    if (goalLegs.length >= 2) {
+      const len = goalLegs[0]._mask.length;
+      let ok = false;
+      for (let i = 0; i < len; i++) {
+        let all = true;
+        for (let k = 0; k < goalLegs.length; k++) {
+          if (!goalLegs[k]._mask[i]) {
+            all = false;
+            break;
+          }
+        }
+        if (all) {
+          ok = true;
+          break;
+        }
+      }
+      if (!ok) {
+        return false;
+      }
+    }
+    const crLegs = legs.filter(function (l) { return !isGoalLeg(l.mkt) && l._mask; });
+    if (crLegs.length >= 2) {
+      const len = crLegs[0]._mask.length;
+      let ok = false;
+      for (let i = 0; i < len; i++) {
+        let all = true;
+        for (let k = 0; k < crLegs.length; k++) {
+          if (!crLegs[k]._mask[i]) {
+            all = false;
+            break;
+          }
+        }
+        if (all) {
+          ok = true;
+          break;
+        }
+      }
+      if (!ok) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /* ---------------- Điểm ưu tiên mốc thoáng (Spec 3.2) ---------------- */
+  function safetyScore(mkt, side, L) {
+    if (mkt === 'ou' && side === 'ud' && L != null) {
+      return L >= 4.5 ? 3 : L >= 3.5 ? 2 : L <= 2.0 ? -2 : 0;
+    }
+    if ((mkt === 'ou_1st' || mkt === 'ou_2nd') && side === 'ud' && L != null) {
+      return L >= 2.5 ? 3 : L >= 1.5 ? 1 : -1;
+    }
+    if ((mkt === 'ah' || mkt === 'ah_1st' || mkt === 'ah_2nd') && L != null) {
+      return L >= 0.5 ? 3 : L >= 0 ? 1 : -1;
+    }
+    if (mkt === 'dc' && (side === 'h-d' || side === 'a-d')) {
+      return 3;
+    }
+    if ((mkt === 'h-cls' || mkt === 'a-cls') && side === 'n') {
+      return 2;
+    }
+    if ((mkt === 'h-tsibh' || mkt === 'a-tsibh') && side === 'n') {
+      return 2;
+    }
+    if ((mkt === 'h-ou_1st' || mkt === 'a-ou_1st') && side === 'ud' && L != null) {
+      return L >= 1.5 ? 2 : 1;
+    }
+    if ((mkt === 'h-ou' || mkt === 'a-ou') && side === 'ud' && L != null) {
+      return L >= 3.5 ? 2 : L <= 2.5 ? -1 : 0;
+    }
+    if (mkt === 'ou#cr' && side === 'ud' && L != null) {
+      return L >= 11.5 ? 2 : 0;
+    }
+    return 0;
   }
 
   /* ---------------- Mẫu dữ liệu ---------------- */
@@ -321,7 +495,7 @@
       }
 
       const evidence = stats.filter(function (st) { return st.valid > 0; }).map(statText);
-      qualified.push({
+      const qLeg = {
         label: label,
         mkt: m.mkt,
         side: m.side,
@@ -332,17 +506,29 @@
         tab: m.tabTestId || MM.tabFor(m.mkt),
         rate: minRate,
         tier: minRate === 1 ? 100 : 90,
+        safety: safetyScore(m.mkt, m.side, leg.lineNum),
         evidence: evidence,
-        families: familiesOf(m.mkt)
-      });
+        families: familiesOf(m.mkt),
+        _mask: buildLegMask(leg)
+      };
+      qualified.push(qLeg);
     });
 
     qualified.sort(function (a, b) {
-      return (b.tier - a.tier) || (b.odds - a.odds) || (b.rate - a.rate);
+      return (b.tier - a.tier) || (b.odds - a.odds) || (b.safety - a.safety) || (b.rate - a.rate);
     });
 
     const combo = buildCombo(qualified, core);
     const notes = buildNotes(data);
+
+    // Loại bỏ _mask (Uint8Array) trước khi trả về/lưu chrome.storage.local
+    const cleanLeg = function (l) {
+      const copy = Object.assign({}, l);
+      delete copy._mask;
+      return copy;
+    };
+    const cleanQualified = qualified.map(cleanLeg);
+    const cleanCombo = combo ? Object.assign({}, combo, { legs: combo.legs.map(cleanLeg) }) : null;
 
     return {
       ok: true,
@@ -359,8 +545,8 @@
       },
       sampleSizes: samples.map(function (s) { return { key: s.key, short: s.short, n: s.recs.length }; }),
       totalMarkets: scan.markets.length,
-      qualified: qualified,
-      combo: combo,
+      qualified: cleanQualified,
+      combo: cleanCombo,
       rejected: rejected,
       trapLog: trapLog,
       unsupported: Array.from(unsupported),
@@ -387,6 +573,9 @@
     if (legsPref(a.legs.length) !== legsPref(b.legs.length)) {
       return legsPref(a.legs.length) > legsPref(b.legs.length);
     }
+    if (a.safetySum !== b.safetySum) {
+      return a.safetySum > b.safetySum;
+    }
     return Math.abs(a.product - CFG.TARGET_MID) < Math.abs(b.product - CFG.TARGET_MID);
   }
 
@@ -395,6 +584,9 @@
     let best = null;
 
     function evaluate(legs, product) {
+      if (!comboSatisfiable(legs)) {
+        return;
+      }
       const joint = coreSamples.map(function (s) { return evalSample(legs, s); });
       if (joint.some(function (st) { return st.valid < CFG.CORE_MIN_VALID || st.rate < CFG.LEG_MIN_RATE; })) {
         return;
@@ -404,7 +596,8 @@
         product: product,
         jointMin: Math.min.apply(null, joint.map(function (st) { return st.rate; })),
         joint: joint.map(statText),
-        allHundred: legs.every(function (l) { return l.tier === 100; })
+        allHundred: legs.every(function (l) { return l.tier === 100; }),
+        safetySum: legs.reduce(function (acc, l) { return acc + (l.safety || 0); }, 0)
       };
       if (better(cand, best)) {
         best = cand;
@@ -412,7 +605,8 @@
     }
 
     function dfs(start, legs, product, fams) {
-      if (legs.length && product >= CFG.TARGET_MIN - 1e-9 && product <= CFG.TARGET_MAX + 1e-9) {
+      // Xiên 1 trận (Bet Builder) phải gồm ít nhất 2 chân.
+      if (legs.length >= 2 && product >= CFG.TARGET_MIN - 1e-9 && product <= CFG.TARGET_MAX + 1e-9) {
         evaluate(legs, product);
       }
       if (legs.length >= CFG.MAX_LEGS) {
@@ -425,6 +619,9 @@
           continue;
         }
         if (leg.families.some(function (f) { return fams.has(f); })) {
+          continue;
+        }
+        if (legs.some(function (existing) { return pairConflicts(existing, leg); })) {
           continue;
         }
         const next = new Set(fams);
@@ -485,6 +682,10 @@
     analyze: analyze,
     CFG: CFG,
     _legPass: legPass,
-    _lineNum: lineNum
+    _lineNum: lineNum,
+    _buildLegMask: buildLegMask,
+    _pairConflicts: pairConflicts,
+    _comboSatisfiable: comboSatisfiable,
+    _safetyScore: safetyScore
   };
 })(typeof globalThis !== 'undefined' ? globalThis : self);
