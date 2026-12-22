@@ -116,13 +116,54 @@
     return [t && t.name, t && t.shortName, t && t.nameCode].filter(Boolean);
   }
 
+  const TEAM_ALIASES = {
+    'inter milan': 'Inter',
+    'internazionale': 'Inter',
+    'fc internazionale': 'Inter',
+    'ac milan': 'Milan',
+    'man utd': 'Manchester United',
+    'man united': 'Manchester United',
+    'man city': 'Manchester City',
+    'spurs': 'Tottenham Hotspur',
+    'tottenham': 'Tottenham Hotspur',
+    'psg': 'Paris Saint-Germain',
+    'paris sg': 'Paris Saint-Germain',
+    'wolves': 'Wolverhampton',
+    'bayern munich': 'Bayern München',
+    'atletico madrid': 'Atlético Madrid',
+    'as roma': 'Roma',
+    'ss lazio': 'Lazio',
+    'athletic bilbao': 'Athletic Club',
+    'sporting lisbon': 'Sporting CP',
+    'fc porto': 'Porto',
+    'olympique lyon': 'Olympique Lyonnais',
+    'olympique marseille': 'Olympique de Marseille',
+    'brighton': 'Brighton & Hove Albion',
+    'west ham': 'West Ham United',
+    'newcastle': 'Newcastle United',
+    'nottingham forest': 'Nottingham Forest',
+    'sheffield utd': 'Sheffield United'
+  };
+
+  function aliasOf(name) {
+    const key = normName(name);
+    return TEAM_ALIASES[key] || null;
+  }
+
   function bestSim(name, team) {
-    return teamNames(team).reduce(function (m, n) {
-      return Math.max(m, similarity(name, n));
+    const queries = [name];
+    const al = aliasOf(name);
+    if (al) {
+      queries.push(al);
+    }
+    return queries.reduce(function (best, q) {
+      return Math.max(best, teamNames(team).reduce(function (m, n) {
+        return Math.max(m, similarity(q, n));
+      }, 0));
     }, 0);
   }
 
-  const NON_STANDARD_RE = /\b(zc|esports?|cyber|virtual|gt|h2h|gg|u1[789]|u2[0123]|ii|b|women|w|fem|femenino|ladies|reserves?)\b/i;
+  const NON_STANDARD_RE = /\b(zc|esports?|cyber|virtual|simulated|srl|volta|fifa|efootball|gt|h2h|gg|u1[789]|u2[0123]|ii|b|women|w|fem|femenino|ladies|reserves?)\b/i;
 
   function isNonStandardTeam(team, query) {
     if (!team) {
@@ -150,15 +191,15 @@
     return sim + pop - penalty;
   }
 
-  async function searchTeamCandidates(name, limit) {
-    const q = encodeURIComponent(name);
+  async function fetchSearchInto(term, found) {
+    const q = encodeURIComponent(term);
     const paths = ['/search/teams?q=' + q + '&page=0', '/search/all?q=' + q + '&page=0'];
-    const found = new Map();
     for (let i = 0; i < paths.length; i++) {
       const json = await getJson(paths[i], { optional: true });
       if (!json) {
         continue;
       }
+      const before = found.size;
       (json.results || []).forEach(function (r) {
         const e = r && (r.entity || r);
         if (e && e.id && (!r.type || r.type === 'team')) {
@@ -170,10 +211,29 @@
           found.set(e.id, e);
         }
       });
-      if (found.size) {
+      if (found.size > before) {
         break;
       }
     }
+  }
+
+  async function searchTeamCandidates(name, limit) {
+    const found = new Map();
+    const al = aliasOf(name);
+    if (al) {
+      await fetchSearchInto(al, found);
+    }
+    await fetchSearchInto(name, found);
+
+    // Nếu kết quả chỉ toàn đội ảo/ít người theo dõi và tên có >= 2 từ, thử thêm từ đầu tiên (VD: "Inter Milan" -> "Inter").
+    const hasMajor = Array.from(found.values()).some(function (e) {
+      return (!e.sport || e.sport.slug === 'football') && !isNonStandardTeam(e, name) && (e.userCount || 0) >= 5000;
+    });
+    const words = normName(name).split(' ').filter(Boolean);
+    if (!hasMajor && words.length >= 2 && words[0].length >= 4) {
+      await fetchSearchInto(words[0], found);
+    }
+
     const list = Array.from(found.values()).filter(function (e) {
       return !e.sport || e.sport.slug === 'football';
     });
@@ -398,9 +458,29 @@
         return { event: c.e, home: candHome, away: c.opp, homeIsEventHome: c.e.homeTeam.id === candHome.id };
       }
     }
+
+    // Fallback 2 chiều: tra từ lịch sắp tới của đội khách để bắt đúng cặp đấu thật.
+    const awayCands = await searchTeamCandidates(query.awayName, 3);
+    for (let i = 0; i < awayCands.length; i++) {
+      const candAway = awayCands[i];
+      const next = await getJson('/team/' + candAway.id + '/events/next/0', { optional: true });
+      const candidates = ((next && next.events) || []).map(function (e) {
+        const opp = e.homeTeam.id === candAway.id ? e.awayTeam : e.homeTeam;
+        return { e: e, opp: opp, sim: bestSim(query.homeName, opp) };
+      }).filter(function (c) { return c.sim >= 0.34; })
+        .sort(function (a, b) { return b.sim - a.sim || a.e.startTimestamp - b.e.startTimestamp; });
+
+      if (candidates.length) {
+        const c = candidates[0];
+        log('🔎 ' + query.awayName + ' → ' + candAway.name + ' (id ' + candAway.id + ')');
+        log('📅 Trận sắp tới (tìm qua đội khách): ' + c.e.homeTeam.name + ' vs ' + c.e.awayTeam.name + ' (event ' + c.e.id + ')');
+        return { event: c.e, home: c.opp, away: candAway, homeIsEventHome: c.e.homeTeam.id === c.opp.id };
+      }
+    }
+
     const home = homeCands[0];
+    const away = awayCands[0];
     log('🔎 ' + query.homeName + ' → ' + home.name + ' (id ' + home.id + ')');
-    const away = await searchTeam(query.awayName);
     log('🔎 ' + query.awayName + ' → ' + away.name + ' (id ' + away.id + ') — không thấy trận sắp tới trên ' + SOURCE);
     return { event: null, home: home, away: away, homeIsEventHome: true };
   }
